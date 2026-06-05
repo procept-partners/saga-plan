@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "work_plan.schema.json",
+  "title": "Saga Work Plan",
+  "description": "Flat WBS schema for project planning. One row per schedulable work item. Hierarchy is reconstructed at load time by walking parent_id; the WBS code is computed, never stored.",
+  "type": "object",
+  "required": ["schema_version", "work_items"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+$",
+      "description": "Semver-lite (MAJOR.MINOR)."
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "generator": {
+      "type": "string"
+    },
+    "calendar": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "working_days": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 0, "maximum": 6 },
+          "default": [0, 1, 2, 3, 4]
+        },
+        "holidays": {
+          "type": "array",
+          "items": { "type": "string", "format": "date" }
+        }
+      }
+    },
+    "work_items": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/WorkItem" }
+    }
+  },
+  "$defs": {
+    "WorkItem": {
+      "type": "object",
+      "required": ["id", "type", "name"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_\\-:.]+$",
+          "description": "Stable unique key."
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Row classification (phase, workstream, task, milestone, deliverable, etc.)."
+        },
+        "parent_id": {
+          "type": ["string", "null"]
+        },
+        "sort_order": {
+          "type": "integer",
+          "default": 0
+        },
+        "name": { "type": "string", "minLength": 1 },
+        "description": { "type": "string" },
+        "owner": { "type": "string" },
+        "owner_role": { "type": "string" },
+        "priority": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": [
+            "Not Started",
+            "In Progress",
+            "At Risk",
+            "Blocked",
+            "Complete",
+            "Closed",
+            "Deferred"
+          ]
+        },
+        "source_status": { "type": "string" },
+        "start_actual": { "type": ["string", "null"], "format": "date" },
+        "start_projected": { "type": ["string", "null"], "format": "date" },
+        "finish_actual": { "type": ["string", "null"], "format": "date" },
+        "finish_projected": { "type": ["string", "null"], "format": "date" },
+        "target_due_date": { "type": ["string", "null"], "format": "date" },
+        "duration_workdays": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "risk_buffer_workdays": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "predecessors": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Predecessor" }
+        },
+        "affects_risks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/RiskLink" }
+        },
+        "source": { "type": "string" },
+        "source_id": { "type": "string" },
+        "source_url": { "type": "string", "format": "uri" },
+        "tags": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "notes": { "type": "string" },
+        "metadata": {
+          "type": "object",
+          "description": "Domain-specific extensions (adapter-defined)."
+        }
+      }
+    },
+    "Predecessor": {
+      "type": "object",
+      "required": ["id"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "type": {
+          "type": "string",
+          "enum": ["FS", "SS", "FF", "SF"],
+          "default": "FS"
+        },
+        "lag_days": { "type": "integer", "default": 0 },
+        "source": { "type": "string" },
+        "rationale": { "type": "string" }
+      }
+    },
+    "RiskLink": {
+      "type": "object",
+      "required": ["risk_id"],
+      "additionalProperties": false,
+      "properties": {
+        "risk_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_\\-:.]+$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["mitigates", "resolves", "increases", "monitors"],
+          "default": "mitigates"
+        },
+        "strength": {
+          "type": "string",
+          "enum": ["primary", "supporting", "informational"],
+          "default": "supporting"
+        },
+        "source": { "type": "string" },
+        "rationale": { "type": "string" }
+      }
+    }
+  }
+}
