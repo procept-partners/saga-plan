@@ -128,17 +128,24 @@ def project_dates(
         start_actual = _parse_iso(row.get("start_actual"))
         finish_actual = _parse_iso(row.get("finish_actual"))
 
-        pred_finishes: list[date] = []
+        # Constraints are split by dependency type. FS and SS bound when this row
+        # may START; FF bounds when it may FINISH.
+        #   FS  successor starts no earlier than predecessor finishes  (+lag)
+        #   SS  successor starts no earlier than predecessor starts    (+lag)
+        #   FF  successor finishes no earlier than predecessor finishes (+lag)
+        start_constraints: list[date] = []
+        finish_constraints: list[date] = []
         for pred in row.get("predecessors") or ():
             pid = pred.get("id")
             if not pid:
                 continue
             ptype = (pred.get("type") or "FS").upper()
-            if ptype != "FS":
+            if ptype not in ("FS", "SS", "FF"):
                 report.warnings.append(
-                    f"{wid}: predecessor {pid} has type {ptype!r}; treating"
-                    " as FS"
+                    f"{wid}: predecessor {pid} has unsupported type {ptype!r};"
+                    " treating as FS"
                 )
+                ptype = "FS"
             lag_raw = pred.get("lag_days") or 0
             try:
                 lag = int(lag_raw)
@@ -151,22 +158,30 @@ def project_dates(
                 )
                 lag = 0
             ppath = by_id.get(pid) or {}
-            pfin = (
-                _parse_iso(ppath.get("finish_projected"))
-                or _parse_iso(ppath.get("finish_actual"))
-            )
-            if pfin is None:
+            if ptype == "SS":
+                anchor = (
+                    _parse_iso(ppath.get("start_projected"))
+                    or _parse_iso(ppath.get("start_actual"))
+                )
+            else:
+                anchor = (
+                    _parse_iso(ppath.get("finish_projected"))
+                    or _parse_iso(ppath.get("finish_actual"))
+                )
+            if anchor is None:
                 continue
-            pred_finishes.append(
-                add_workdays(pfin, lag, calendar=calendar) if lag else pfin
-            )
+            bounded = add_workdays(anchor, lag, calendar=calendar) if lag else anchor
+            if ptype == "FF":
+                finish_constraints.append(bounded)
+            else:
+                start_constraints.append(bounded)
 
         candidates: list[date] = []
-        if pred_finishes:
-            candidates.append(max(pred_finishes))
+        if start_constraints:
+            candidates.append(max(start_constraints))
         if start_actual:
             candidates.append(start_actual)
-        if not candidates:
+        if not candidates and not finish_constraints:
             target = _parse_iso(row.get("target_due_date"))
             if target is None:
                 continue
@@ -175,11 +190,32 @@ def project_dates(
             report.projected_rows += 1
             continue
 
-        start_projected = max(candidates)
+        if candidates:
+            start_projected = max(candidates)
+        else:
+            # Only FF constraints: the finish drives the row, so anchor the start
+            # there and let the back-schedule below pull it to the right place.
+            start_projected = max(finish_constraints)
+
         if finish_actual:
             finish_projected = finish_actual
         else:
             finish_projected = _compute_finish(row, start_projected, calendar)
+            if finish_constraints:
+                required = max(finish_constraints)
+                if finish_projected < required:
+                    # Preserve the row's duration: shift start forward by the same
+                    # number of working days the finish had to move.
+                    delta = workdays_between(
+                        finish_projected, required, calendar=calendar
+                    )
+                    finish_projected = required
+                    if delta > 0:
+                        start_projected = add_workdays(
+                            start_projected, delta, calendar=calendar
+                        )
+        if start_projected > finish_projected:
+            start_projected = finish_projected
 
         row["start_projected"] = start_projected.isoformat()
         row["finish_projected"] = finish_projected.isoformat()

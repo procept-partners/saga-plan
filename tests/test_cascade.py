@@ -122,3 +122,95 @@ def test_cycle_skipped_and_at_risk_promotion():
 def test_calendar_helpers():
     assert add_workdays(date(2026, 6, 15), 5, calendar=CAL) == date(2026, 6, 23)
     assert workdays_between(date(2026, 6, 15), date(2026, 6, 23), calendar=CAL) == 5
+
+
+def test_ss_dependency_starts_with_predecessor():
+    """SS: successor starts when the predecessor STARTS, not when it finishes.
+
+    Previously SS was silently downgraded to FS, which serialised work the plan
+    had declared as parallel and pushed successors later than necessary.
+    """
+    plan = {
+        "calendar": CAL,
+        "work_items": [
+            _wi("WI-P", duration=20, start_actual="2026-06-01"),
+            _wi("WI-S", duration=5, preds=[{"id": "WI-P", "type": "SS"}]),
+        ],
+    }
+    out, report = apply_cascade(plan, today=date(2026, 6, 1))
+    by_id = {w["id"]: w for w in out["work_items"]}
+
+    # Predecessor runs 06-01 -> 20 workdays (06-19 is a holiday) = 06-30.
+    assert by_id["WI-P"]["start_projected"] == "2026-06-01"
+    assert by_id["WI-P"]["finish_projected"] == "2026-06-30"
+    # SS pins the successor to the predecessor's START, so it runs in parallel.
+    assert by_id["WI-S"]["start_projected"] == "2026-06-01"
+    assert by_id["WI-S"]["finish_projected"] == "2026-06-08"
+    assert not [w for w in report.warnings if "SS" in w]
+
+
+def test_ss_dependency_honours_lag():
+    plan = {
+        "calendar": CAL,
+        "work_items": [
+            _wi("WI-P", duration=20, start_actual="2026-06-01"),
+            _wi(
+                "WI-S",
+                duration=5,
+                preds=[{"id": "WI-P", "type": "SS", "lag_days": 3}],
+            ),
+        ],
+    }
+    out, _ = apply_cascade(plan, today=date(2026, 6, 1))
+    by_id = {w["id"]: w for w in out["work_items"]}
+    assert by_id["WI-S"]["start_projected"] == "2026-06-04"
+
+
+def test_ff_dependency_finishes_no_earlier_than_predecessor():
+    """FF: successor may not finish before the predecessor finishes.
+
+    Duration is preserved — the start shifts forward by the same number of
+    working days the finish had to move.
+    """
+    plan = {
+        "calendar": CAL,
+        "work_items": [
+            _wi("WI-P", duration=20, start_actual="2026-06-01"),
+            _wi(
+                "WI-S",
+                duration=5,
+                start_actual="2026-06-01",
+                preds=[{"id": "WI-P", "type": "FF"}],
+            ),
+        ],
+    }
+    out, _ = apply_cascade(plan, today=date(2026, 6, 1))
+    by_id = {w["id"]: w for w in out["work_items"]}
+
+    assert by_id["WI-P"]["finish_projected"] == "2026-06-30"
+    # Natural finish would be 06-08; FF drags it to the predecessor's finish.
+    assert by_id["WI-S"]["finish_projected"] == "2026-06-30"
+    # Duration preserved: 5 workdays back from 06-30 (06-19 holiday already past).
+    assert (
+        workdays_between(
+            date.fromisoformat(by_id["WI-S"]["start_projected"]),
+            date.fromisoformat(by_id["WI-S"]["finish_projected"]),
+            calendar=CAL,
+        )
+        == 5
+    )
+
+
+def test_unsupported_dependency_type_still_warns_and_falls_back():
+    plan = {
+        "calendar": CAL,
+        "work_items": [
+            _wi("WI-P", duration=5, start_actual="2026-06-01"),
+            _wi("WI-S", duration=5, preds=[{"id": "WI-P", "type": "SF"}]),
+        ],
+    }
+    out, report = apply_cascade(plan, today=date(2026, 6, 1))
+    by_id = {w["id"]: w for w in out["work_items"]}
+    # SF is not modelled; falls back to FS and says so.
+    assert by_id["WI-S"]["start_projected"] == by_id["WI-P"]["finish_projected"]
+    assert any("unsupported type 'SF'" in w for w in report.warnings)
